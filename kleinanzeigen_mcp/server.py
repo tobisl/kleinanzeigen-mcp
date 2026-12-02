@@ -40,6 +40,7 @@ from utils.parse_kleinanzeigen_url import (
     parse_kleinanzeigen_url,
 )
 
+from kleinanzeigen_mcp.results import dedupe_listings
 from kleinanzeigen_mcp.urls import fix_location_url
 
 log = logging.getLogger("kleinanzeigen-mcp")
@@ -280,9 +281,17 @@ def _normalize_search(result: dict[str, Any]) -> dict[str, Any]:
     `get_listings_batch` with the wrong field, so settle on ``id`` throughout.
     """
     out = _slim(result)
-    for listing in out.get("results") or []:
+    listings = out.get("results") or []
+    for listing in listings:
         if isinstance(listing, dict) and "adid" in listing:
             listing["id"] = listing.pop("adid")
+    # Upstream's `unique_results` is just the concatenated length; pages past
+    # the last one repeat the last page (see kleinanzeigen_mcp.results).
+    listings, dropped = dedupe_listings(listings)
+    out["results"] = listings
+    out["unique_results"] = len(listings)
+    if dropped:
+        out["duplicates_removed"] = dropped
     return out
 
 
@@ -445,6 +454,8 @@ async def search_listings(
     Use `get_listings_batch` with the returned ids to get full descriptions and
     seller details. Every filter is optional, but a search with no `query` and
     no `location` returns an arbitrary slice of the site and is rarely useful.
+    Each listing appears once; `duplicates_removed`, when present, usually
+    means `page_count` asked for more pages than the search has.
     """
     radius_km = _coerce_int(radius_km, "radius_km", ge=0)
     min_price = _coerce_int(min_price, "min_price", ge=0)
